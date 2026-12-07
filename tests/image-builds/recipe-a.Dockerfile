@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 The Linux Foundation
 
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS ca
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # The pinned Debian image has no bundle. Populate its default OpenSSL
 # CA file to test a base with a trust store in place before the install.
