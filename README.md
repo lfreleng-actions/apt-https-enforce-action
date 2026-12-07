@@ -101,6 +101,110 @@ To copy fallback warnings to the job summary, mount the step's
 `GITHUB_STEP_SUMMARY` file and pass its container path in that environment
 variable.
 
+## Image builds
+
+A Dockerfile cannot call this action or mount its runner-local
+`container-bootstrap.sh` during `docker build`. Use the recipe that
+matches the base image. Both recipes edit the standard APT source files
+and stop before installing anything if a non-comment line anywhere under
+`/etc/apt` still names `http://`, or if the check fails. Update any custom
+entries the recipes don't rewrite, such as URLs in a separate mirror list.
+Neither recipe falls back to HTTP. If your build needs an HTTP fallback,
+add it explicitly.
+
+### Recipe A: The base image has a CA bundle
+
+Debian-based Python slim images already include `ca-certificates`.
+Rewrite the sources, update the indexes and install in the same `RUN`.
+
+```dockerfile
+FROM python:3.13-slim-trixie
+
+RUN set -eu; \
+    deb='[[:space:]]*deb(-src)?[[:space:]]+'; \
+    opts='(\[[^]]*\][[:space:]]+)?'; \
+    for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list \
+        /etc/apt/sources.list.d/*.sources; do \
+        [ -f "$source" ] || continue; \
+        case "$source" in \
+            *.sources) \
+                sed -Ei '/^URIs:/I s@([[:space:]:])http://@\1https://@g' \
+                    "$source" ;; \
+            *) sed -Ei "s@^($deb$opts)http://@\1https://@" "$source" ;; \
+        esac; \
+    done; \
+    if grep -REn '^[[:space:]]*([^[:space:]#].*)?http://' /etc/apt; then \
+        echo 'HTTP remains in /etc/apt' >&2; exit 1; \
+    elif [ "$?" -ne 1 ]; then \
+        echo 'Could not check /etc/apt' >&2; exit 1; \
+    fi; \
+    apt-get update --error-on=any; \
+    apt-get install -y --no-install-recommends curl; \
+    find /var/lib/apt/lists -type f -delete
+```
+
+### Recipe B: The base image has no CA bundle
+
+Bare Ubuntu and Debian images need a temporary bundle for their first
+HTTPS requests. A bind mount from a digest-pinned Alpine stage keeps the
+borrowed bundle out of the final image. Dependabot's `docker` ecosystem
+keeps the Alpine pin current in the [Recipe B fixture][recipe-b-fixture].
+
+<!-- markdownlint-disable MD013 -->
+
+```dockerfile
+# syntax=docker/dockerfile:1
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS ca
+FROM ubuntu:24.04
+
+RUN --mount=type=bind,from=ca,source=/etc/ssl/certs/ca-certificates.crt,target=/run/bootstrap-ca.crt \
+    set -eu; \
+    deb='[[:space:]]*deb(-src)?[[:space:]]+'; \
+    opts='(\[[^]]*\][[:space:]]+)?'; \
+    for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list \
+        /etc/apt/sources.list.d/*.sources; do \
+        [ -f "$source" ] || continue; \
+        case "$source" in \
+            *.sources) \
+                sed -Ei '/^URIs:/I s@([[:space:]:])http://@\1https://@g' \
+                    "$source" ;; \
+            *) sed -Ei "s@^($deb$opts)http://@\1https://@" "$source" ;; \
+        esac; \
+    done; \
+    if grep -REn '^[[:space:]]*([^[:space:]#].*)?http://' /etc/apt; then \
+        echo 'HTTP remains in /etc/apt' >&2; exit 1; \
+    elif [ "$?" -ne 1 ]; then \
+        echo 'Could not check /etc/apt' >&2; exit 1; \
+    fi; \
+    apt-get -oAcquire::https::CaInfo=/run/bootstrap-ca.crt \
+        update --error-on=any; \
+    apt-get -oAcquire::https::CaInfo=/run/bootstrap-ca.crt \
+        install -y --no-install-recommends ca-certificates; \
+    apt-get update --error-on=any; \
+    apt-get install -y --no-install-recommends curl; \
+    find /var/lib/apt/lists -type f -delete
+```
+
+<!-- markdownlint-enable MD013 -->
+
+Recipe B uses BuildKit, the default builder in current Docker. The
+`# syntax=docker/dockerfile:1` directive selects the Dockerfile frontend
+that supports the mount. The second update and the `curl` installation
+use the image's own trust store. Later stages based on this stage inherit
+its HTTPS sources.
+
+Under `harden-runner` with `egress-policy: block`, allow the distribution
+mirrors on `:443`, as the organisation's allow-list does.
+
+Worked examples: [lfreleng-actions/gerrit-docker-k8s#457][gerrit-build] and
+[lfreleng-actions/gha-workflow-linter#545][linter-build] use Recipe A;
+[lfreleng-actions/csit-build-action#46][csit-build] uses Recipe B.
+
+[recipe-b-fixture]: tests/image-builds/recipe-b.Dockerfile
+[gerrit-build]: https://github.com/lfreleng-actions/gerrit-docker-k8s/pull/457
+[linter-build]: https://github.com/lfreleng-actions/gha-workflow-linter/pull/545
+[csit-build]: https://github.com/lfreleng-actions/csit-build-action/pull/46
+
 ## Development
 
 Run `sh tests/apt-https.sh` for fixture tests without `sudo` or Docker.

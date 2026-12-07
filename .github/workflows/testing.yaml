@@ -190,6 +190,83 @@ jobs:
               "$image" sh "/action/$(basename "$BOOTSTRAP")" /run/host-ca.pem
           done
 
+  image-builds:
+    name: "Image builds (${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      HTTPS_ENDPOINTS: >-
+        github.com:443
+        api.github.com:443
+        codeload.github.com:443
+        *.ubuntu.com:443
+        azure.archive.ubuntu.com:443
+        *.githubapp.com:443
+        *.githubusercontent.com:443
+        deb.debian.org:443
+        packages.microsoft.com:443
+        auth.docker.io:443
+        registry-1.docker.io:443
+        production.cloudflare.docker.com:443
+        production.cloudfront.docker.com:443
+        docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - name: "Harden runner (HTTPS-only block)"
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HTTPS_ENDPOINTS }}
+
+      - name: "Verify block enforcement"
+        shell: bash
+        run: |
+          # An unlisted hostname should resolve to the agent's sinkhole.
+          resolved=$(getent ahostsv4 ubuntu.com)
+          test "${resolved%% *}" = 54.185.253.63
+
+      - name: "Checkout repository"
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Build and verify both image recipes"
+        shell: bash
+        run: |
+          for recipe in recipe-a recipe-b; do
+            image="apt-https-$recipe"
+            log="$RUNNER_TEMP/$recipe.log"
+            docker build --no-cache --progress=plain --tag "$image" \
+              --file "tests/image-builds/$recipe.Dockerfile" \
+              tests/image-builds 2>&1 | tee "$log"
+            if grep -En '(Get|Hit):[0-9]+[[:space:]]+http://' "$log"; then
+              printf 'HTTP APT fetch in %s\n' "$recipe" >&2
+              exit 1
+            elif [ "$?" -ne 1 ]; then
+              printf 'Could not check the build log: %s\n' "$log" >&2
+              exit 1
+            fi
+            docker run --rm --network none "$image" sh -eu -c '
+              http="^[[:space:]]*([^[:space:]#].*)?http://"
+              if grep -REn "$http" /etc/apt; then
+                echo "HTTP remains in /etc/apt" >&2
+                exit 1
+              elif [ "$?" -ne 1 ]; then
+                echo "Could not check /etc/apt" >&2
+                exit 1
+              fi
+              test ! -e /run/bootstrap-ca.crt
+              curl --version
+            '
+          done
+
   fallback:
     name: "Fallback (${{ matrix.runner }}, ${{ matrix.switch }})"
     runs-on: ${{ matrix.runner }}
