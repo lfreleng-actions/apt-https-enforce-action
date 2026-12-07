@@ -21,3 +21,8 @@ updates:
       exclude:
         - "lfreleng-actions/*"
     open-pull-requests-limit: 15
+
+  - package-ecosystem: "docker"
+    directory: "/tests/image-builds"
+    schedule:
+      interval: "weekly"
